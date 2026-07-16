@@ -38,6 +38,7 @@ struct argp_option {
     const char *argname;
     int n;
     const char *docstring;
+    int group;
 };
 
 struct argp_state {

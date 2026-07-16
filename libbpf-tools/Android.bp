@@ -60,13 +60,13 @@ cc_defaults {
         x86: {
             local_include_dirs: ["x86"],
             cflags: [
-                "-D__TARGET_ARCH_x86"
+                "-D__TARGET_ARCH_x86",
             ],
         },
         x86_64: {
             local_include_dirs: ["x86"],
             cflags: [
-                "-D__TARGET_ARCH_x86"
+                "-D__TARGET_ARCH_x86",
             ],
         },
     },
@@ -102,6 +102,8 @@ cc_defaults {
         "android/argp.cpp",
         "trace_helpers.c",
         "btf_helpers.c",
+        "compat.c",
+        "path_helpers.c",
     ],
     static_libs: [
         "libbpf",
@@ -140,7 +142,7 @@ cc_genrule {
 cc_binary {
     name: "bindsnoop",
     srcs: ["bindsnoop.c"],
-    generated_headers:  ["bindsnoop.skel.h"],
+    generated_headers: ["bindsnoop.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -160,7 +162,7 @@ cc_genrule {
 cc_binary {
     name: "cpudist",
     srcs: ["cpudist.c"],
-    generated_headers:  ["cpudist.skel.h"],
+    generated_headers: ["cpudist.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -180,7 +182,7 @@ cc_genrule {
 cc_binary {
     name: "cpufreq",
     srcs: ["cpufreq.c"],
-    generated_headers:  ["cpufreq.skel.h"],
+    generated_headers: ["cpufreq.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -200,7 +202,7 @@ cc_genrule {
 cc_binary {
     name: "drsnoop",
     srcs: ["drsnoop.c"],
-    generated_headers:  ["drsnoop.skel.h"],
+    generated_headers: ["drsnoop.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -220,7 +222,7 @@ cc_genrule {
 cc_binary {
     name: "filelife",
     srcs: ["filelife.c"],
-    generated_headers:  ["filelife.skel.h"],
+    generated_headers: ["filelife.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -240,7 +242,7 @@ cc_genrule {
 cc_binary {
     name: "filetop",
     srcs: ["filetop.c"],
-    generated_headers:  ["filetop.skel.h"],
+    generated_headers: ["filetop.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -260,7 +262,7 @@ cc_genrule {
 cc_binary {
     name: "fsdist",
     srcs: ["fsdist.c"],
-    generated_headers:  ["fsdist.skel.h"],
+    generated_headers: ["fsdist.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -280,7 +282,7 @@ cc_genrule {
 cc_binary {
     name: "fsslower",
     srcs: ["fsslower.c"],
-    generated_headers:  ["fsslower.skel.h"],
+    generated_headers: ["fsslower.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -303,7 +305,7 @@ cc_binary {
         "funclatency.c",
         "uprobe_helpers.c",
     ],
-    generated_headers:  ["funclatency.skel.h"],
+    generated_headers: ["funclatency.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -366,7 +368,7 @@ cc_genrule {
 cc_binary {
     name: "llcstat",
     srcs: ["llcstat.c"],
-    generated_headers:  ["llcstat.skel.h"],
+    generated_headers: ["llcstat.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -389,7 +391,7 @@ cc_binary {
         "offcputime.c",
         "uprobe_helpers.c",
     ],
-    generated_headers:  ["offcputime.skel.h"],
+    generated_headers: ["offcputime.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -410,9 +412,8 @@ cc_binary {
     name: "oomkill",
     srcs: [
         "oomkill.c",
-        "compat.c",
-],
-    generated_headers:  ["oomkill.skel.h"],
+    ],
+    generated_headers: ["oomkill.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -432,7 +433,7 @@ cc_genrule {
 cc_binary {
     name: "runqlat",
     srcs: ["runqlat.c"],
-    generated_headers:  ["runqlat.skel.h"],
+    generated_headers: ["runqlat.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -452,7 +453,7 @@ cc_genrule {
 cc_binary {
     name: "runqlen",
     srcs: ["runqlen.c"],
-    generated_headers:  ["runqlen.skel.h"],
+    generated_headers: ["runqlen.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -472,7 +473,7 @@ cc_genrule {
 cc_binary {
     name: "runqslower",
     srcs: ["runqslower.c"],
-    generated_headers:  ["runqslower.skel.h"],
+    generated_headers: ["runqslower.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -492,7 +493,7 @@ cc_genrule {
 cc_binary {
     name: "softirqs",
     srcs: ["softirqs.c"],
-    generated_headers:  ["softirqs.skel.h"],
+    generated_headers: ["softirqs.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -512,7 +513,7 @@ cc_genrule {
 cc_binary {
     name: "solisten",
     srcs: ["solisten.c"],
-    generated_headers:  ["solisten.skel.h"],
+    generated_headers: ["solisten.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -559,7 +560,7 @@ cc_genrule {
 cc_binary {
     name: "tcprtt",
     srcs: ["tcprtt.c"],
-    generated_headers:  ["tcprtt.skel.h"],
+    generated_headers: ["tcprtt.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -579,7 +580,7 @@ cc_genrule {
 cc_binary {
     name: "vfsstat",
     srcs: ["vfsstat.c"],
-    generated_headers:  ["vfsstat.skel.h"],
+    generated_headers: ["vfsstat.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -599,7 +600,7 @@ cc_genrule {
 cc_binary {
     name: "biolatency",
     srcs: ["biolatency.c"],
-    generated_headers:  ["biolatency.skel.h"],
+    generated_headers: ["biolatency.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -619,7 +620,7 @@ cc_genrule {
 cc_binary {
     name: "biostacks",
     srcs: ["biostacks.c"],
-    generated_headers:  ["biostacks.skel.h"],
+    generated_headers: ["biostacks.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -639,7 +640,7 @@ cc_genrule {
 cc_binary {
     name: "biosnoop",
     srcs: ["biosnoop.c"],
-    generated_headers:  ["biosnoop.skel.h"],
+    generated_headers: ["biosnoop.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -670,7 +671,7 @@ cc_genrule {
 cc_binary {
     name: "exitsnoop",
     srcs: ["exitsnoop.c"],
-    generated_headers:  ["exitsnoop.skel.h"],
+    generated_headers: ["exitsnoop.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -690,7 +691,7 @@ cc_genrule {
 cc_binary {
     name: "biopattern",
     srcs: ["biopattern.c"],
-    generated_headers:  ["biopattern.skel.h"],
+    generated_headers: ["biopattern.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }
 
@@ -710,6 +711,6 @@ cc_genrule {
 cc_binary {
     name: "bitesize",
     srcs: ["bitesize.c"],
-    generated_headers:  ["bitesize.skel.h"],
+    generated_headers: ["bitesize.skel.h"],
     defaults: ["bcc_binary_defaults"],
 }

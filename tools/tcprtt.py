@@ -209,7 +209,7 @@ if args.byladdr:
     print_header = "Local Address"
 elif args.byraddr:
     bpf_text = bpf_text.replace('STORE_HIST', 'key.addr = addr = daddr;')
-    print_header = "Remote Addres"
+    print_header = "Remote Address"
 else:
     bpf_text = bpf_text.replace('STORE_HIST', 'key.addr = addr = 0;')
     print_header = "All Addresses"
@@ -236,6 +236,10 @@ if args.debug or args.ebpf:
     print(bpf_text)
     if args.ebpf:
         exit()
+
+# check whether hash table batch ops is supported
+htab_batch_ops = True if BPF.kernel_struct_has_field(b'bpf_map_ops',
+        b'map_lookup_and_delete_batch') == 1 else False
 
 # load BPF program
 b = BPF(text=bpf_text)
@@ -274,7 +278,10 @@ while (1):
 
     dist.print_log2_hist(label, section_header=print_header, section_print_fn=print_section)
     dist.clear()
-    lathash.clear()
+    if  htab_batch_ops:
+        lathash.items_delete_batch()
+    else:
+        lathash.clear()
 
     if exiting or seconds >= args.duration:
         exit()
