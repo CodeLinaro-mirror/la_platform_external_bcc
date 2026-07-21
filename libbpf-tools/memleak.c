@@ -25,7 +25,7 @@
 #include "trace_helpers.h"
 
 #ifdef USE_BLAZESYM
-#include "blazesym.h"
+#include <blazesym.h>
 #endif
 
 static struct env {
@@ -35,7 +35,7 @@ static struct env {
 	bool trace_all;
 	bool show_allocs;
 	bool combined_only;
-	int min_age_ns;
+	long min_age_ns;
 	uint64_t sample_rate;
 	int top_stacks;
 	size_t min_size;
@@ -50,6 +50,7 @@ static struct env {
 	bool kernel_trace;
 	bool verbose;
 	char command[32];
+	char symbols_prefix[16];
 } env = {
 	.interval = 5, // posarg 1
 	.nr_intervals = -1, // posarg 2
@@ -71,6 +72,7 @@ static struct env {
 	.kernel_trace = true,
 	.verbose = false,
 	.command = {0}, // -c --command
+	.symbols_prefix = {0},
 };
 
 struct allocation_node {
@@ -80,16 +82,21 @@ struct allocation_node {
 };
 
 struct allocation {
-	uint64_t stack_id;
+	int64_t stack_id;
 	size_t size;
 	size_t count;
 	struct allocation_node* allocations;
 };
 
+#define OPT_PERF_MAX_STACK_DEPTH	1 /* --perf-max-stack-depth */
+#define OPT_STACK_STORAGE_SIZE		2 /* --stack-storage-size */
+
 #define __ATTACH_UPROBE(skel, sym_name, prog_name, is_retprobe) \
 	do { \
+		char sym[32]; \
+		sprintf(sym, "%s%s", env.symbols_prefix, #sym_name); \
 		LIBBPF_OPTS(bpf_uprobe_opts, uprobe_opts, \
-				.func_name = #sym_name, \
+				.func_name = sym, \
 				.retprobe = is_retprobe); \
 		skel->links.prog_name = bpf_program__attach_uprobe_opts( \
 				skel->progs.prog_name, \
@@ -119,6 +126,17 @@ struct allocation {
 #define ATTACH_UPROBE_CHECKED(skel, sym_name, prog_name) __ATTACH_UPROBE_CHECKED(skel, sym_name, prog_name, false)
 #define ATTACH_URETPROBE_CHECKED(skel, sym_name, prog_name) __ATTACH_UPROBE_CHECKED(skel, sym_name, prog_name, true)
 
+/*
+ * -EFAULT in get_stackid normally means the stack-trace is not available,
+ * such as getting kernel stack trace in user mode
+ */
+#define STACK_ID_EFAULT(stack_id)	(stack_id == -EFAULT)
+
+#define STACK_ID_ERR(stack_id)		((stack_id < 0) && !STACK_ID_EFAULT(stack_id))
+
+/* hash collision (-EEXIST) suggests that stack map size may be too small */
+#define STACK_ID_COLLISION(stack_id)		(stack_id == -EEXIST)
+
 static void sig_handler(int signo);
 
 static long argp_parse_long(int key, const char *arg, struct argp_state *state);
@@ -133,7 +151,7 @@ static int event_notify(int fd, uint64_t event);
 static pid_t fork_sync_exec(const char *command, int fd);
 
 #ifdef USE_BLAZESYM
-static void print_stack_frame_by_blazesym(size_t frame, uint64_t addr, const blazesym_csym *sym);
+static void print_stack_frame_by_blazesym(size_t frame, uint64_t addr, const struct blaze_sym *sym);
 static void print_stack_frames_by_blazesym();
 #else
 static void print_stack_frames_by_ksyms();
@@ -181,23 +199,31 @@ const char argp_args_doc[] =
 "        allocations that are at least one minute (60 seconds) old\n"
 "./memleak -s 5\n"
 "        Trace roughly every 5th allocation, to reduce overhead\n"
+"./memleak -p $(pidof allocs) -S je_\n"
+"        Trace task who use jemalloc\n"
 "";
 
 static const struct argp_option argp_options[] = {
 	// name/longopt:str, key/shortopt:int, arg:str, flags:int, doc:str
-	{"pid", 'p', "PID", 0, "process ID to trace. if not specified, trace kernel allocs"},
-	{"trace", 't', 0, 0, "print trace messages for each alloc/free call" },
-	{"show-allocs", 'a', 0, 0, "show allocation addresses and sizes as well as call stacks"},
-	{"older", 'o', "AGE_MS", 0, "prune allocations younger than this age in milliseconds"},
-	{"command", 'c', "COMMAND", 0, "execute and trace the specified command"},
-	{"combined-only", 'C', 0, 0, "show combined allocation statistics only"},
-	{"wa-missing-free", 'F', 0, 0, "workaround to alleviate misjudgments when free is missing"},
-	{"sample-rate", 's', "SAMPLE_RATE", 0, "sample every N-th allocation to decrease the overhead"},
-	{"top", 'T', "TOP_STACKS", 0, "display only this many top allocating stacks (by size)"},
-	{"min-size", 'z', "MIN_SIZE", 0, "capture only allocations larger than this size"},
-	{"max-size", 'Z', "MAX_SIZE", 0, "capture only allocations smaller than this size"},
-	{"obj", 'O', "OBJECT", 0, "attach to allocator functions in the specified object"},
-	{"percpu", 'P', NULL, 0, "trace percpu allocations"},
+	{"pid", 'p', "PID", 0, "process ID to trace. if not specified, trace kernel allocs", 0 },
+	{"trace", 't', 0, 0, "print trace messages for each alloc/free call", 0 },
+	{"show-allocs", 'a', 0, 0, "show allocation addresses and sizes as well as call stacks", 0 },
+	{"older", 'o', "AGE_MS", 0, "prune allocations younger than this age in milliseconds", 0 },
+	{"command", 'c', "COMMAND", 0, "execute and trace the specified command", 0 },
+	{"combined-only", 'C', 0, 0, "show combined allocation statistics only", 0 },
+	{"wa-missing-free", 'F', 0, 0, "workaround to alleviate misjudgments when free is missing", 0 },
+	{"sample-rate", 's', "SAMPLE_RATE", 0, "sample every N-th allocation to decrease the overhead", 0 },
+	{"top", 'T', "TOP_STACKS", 0, "display only this many top allocating stacks (by size)", 0 },
+	{"min-size", 'z', "MIN_SIZE", 0, "capture only allocations larger than or equal to this size", 0 },
+	{"max-size", 'Z', "MAX_SIZE", 0, "capture only allocations smaller than or equal to this size", 0 },
+	{"obj", 'O', "OBJECT", 0, "attach to allocator functions in the specified object", 0 },
+	{"percpu", 'P', NULL, 0, "trace percpu allocations", 0 },
+	{"symbols-prefix", 'S', "SYMBOLS_PREFIX", 0, "memory allocator symbols prefix", 0 },
+	{"stack-storage-size", OPT_STACK_STORAGE_SIZE, "STACK-STORAGE-SIZE", 0,
+	 "the number of unique stack traces that can be stored and displayed (default 10240)", 0 },
+	{"perf-max-stack-depth", OPT_PERF_MAX_STACK_DEPTH,
+	 "PERF-MAX-STACK-DEPTH", 0, "the limit for both kernel and user stack traces (default 127)", 0 },
+	{"verbose", 'v', NULL, 0, "verbose debug output", 0 },
 	{},
 };
 
@@ -211,8 +237,10 @@ static struct sigaction sig_action = {
 static int child_exec_event_fd = -1;
 
 #ifdef USE_BLAZESYM
-static blazesym *symbolizer;
-static sym_src_cfg src_cfg;
+static struct blaze_symbolizer *symbolizer;
+static struct blaze_symbolize_src_kernel src_kernel;
+static struct blaze_symbolize_src_process src_process;
+static bool is_kernel;
 #else
 struct syms_cache *syms_cache;
 struct ksyms *ksyms;
@@ -224,6 +252,16 @@ static uint64_t *stack;
 static struct allocation *allocs;
 
 static const char default_object[] = "libc.so.6";
+
+static void print_headers()
+{
+	if (env.kernel_trace)
+		printf("Attaching to kernel allocators");
+	else
+		printf("Attaching to pid %d", env.pid);
+
+	printf(", Ctrl+C to quit.\n");
+}
 
 int main(int argc, char *argv[])
 {
@@ -257,16 +295,11 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
-	if (!strlen(env.object)) {
-		printf("using default object: %s\n", default_object);
+	if (!strlen(env.object))
 		strncpy(env.object, default_object, sizeof(env.object) - 1);
-	}
 
 	env.page_size = sysconf(_SC_PAGE_SIZE);
-	printf("using page size: %ld\n", env.page_size);
-
 	env.kernel_trace = env.pid < 0 && !strlen(env.command);
-	printf("tracing kernel: %s\n", env.kernel_trace ? "true" : "false");
 
 	// if specific userspace program was specified,
 	// create the child process and use an eventfd to synchronize the call to exec()
@@ -306,12 +339,22 @@ int main(int argc, char *argv[])
 
 #ifdef USE_BLAZESYM
 	if (env.pid < 0) {
-		src_cfg.src_type = SRC_T_KERNEL;
-		src_cfg.params.kernel.kallsyms = NULL;
-		src_cfg.params.kernel.kernel_image = NULL;
+		src_kernel = (struct blaze_symbolize_src_kernel){
+			.type_size = sizeof(src_kernel),
+			.kallsyms = NULL,
+			.vmlinux = NULL,
+			.debug_syms = true,
+		};
+		is_kernel = true;
 	} else {
-		src_cfg.src_type = SRC_T_PROCESS;
-		src_cfg.params.process.pid = env.pid;
+		src_process = (struct blaze_symbolize_src_process){
+			.type_size = sizeof(src_process),
+			.pid = env.pid,
+			.debug_syms = true,
+			.perf_map = false,
+			.no_map_files = false,
+		};
+		is_kernel = false;
 	}
 #endif
 
@@ -350,6 +393,11 @@ int main(int argc, char *argv[])
 				env.perf_max_stack_depth * sizeof(unsigned long));
 	bpf_map__set_max_entries(skel->maps.stack_traces, env.stack_map_max_entries);
 
+	if (env.combined_only) {
+		bpf_map__set_max_entries(skel->maps.combined_allocs, COMBINED_ALLOCS_MAX_ENTRIES);
+		skel->rodata->combined_only = true;
+	}
+
 	// disable kernel tracepoints based on settings or availability
 	if (env.kernel_trace) {
 		if (!has_kernel_node_tracepoints())
@@ -372,7 +420,7 @@ int main(int argc, char *argv[])
 	const int combined_allocs_fd = bpf_map__fd(skel->maps.combined_allocs);
 	const int stack_traces_fd = bpf_map__fd(skel->maps.stack_traces);
 
-	// if userspace oriented, attach upbrobes
+	// if userspace oriented, attach uprobes
 	if (!env.kernel_trace) {
 		ret = attach_uprobes(skel);
 		if (ret) {
@@ -401,9 +449,9 @@ int main(int argc, char *argv[])
 	}
 
 #ifdef USE_BLAZESYM
-	symbolizer = blazesym_new();
+	symbolizer = blaze_symbolizer_new();
 	if (!symbolizer) {
-		fprintf(stderr, "Failed to load blazesym\n");
+		fprintf(stderr, "Failed to create blaze symbolizer\n");
 		ret = -ENOMEM;
 
 		goto cleanup;
@@ -431,7 +479,7 @@ int main(int argc, char *argv[])
 	}
 #endif
 
-	printf("Tracing outstanding memory allocs...  Hit Ctrl-C to end\n");
+	print_headers();
 
 	// main loop
 	while (!exiting && env.nr_intervals) {
@@ -468,7 +516,7 @@ int main(int argc, char *argv[])
 
 cleanup:
 #ifdef USE_BLAZESYM
-	blazesym_free(symbolizer);
+	blaze_symbolizer_free(symbolizer);
 #else
 	if (syms_cache)
 		syms_cache__free(syms_cache);
@@ -479,8 +527,6 @@ cleanup:
 
 	free(allocs);
 	free(stack);
-
-	printf("done\n");
 
 	return ret;
 }
@@ -500,10 +546,11 @@ long argp_parse_long(int key, const char *arg, struct argp_state *state)
 error_t argp_parse_arg(int key, char *arg, struct argp_state *state)
 {
 	static int pos_args = 0;
+	long age_ms;
 
 	switch (key) {
 	case 'p':
-		env.pid = atoi(arg);
+		env.pid = argp_parse_long(key, arg, state);
 		break;
 	case 't':
 		env.trace_all = true;
@@ -512,7 +559,12 @@ error_t argp_parse_arg(int key, char *arg, struct argp_state *state)
 		env.show_allocs = true;
 		break;
 	case 'o':
-		env.min_age_ns = 1e6 * atoi(arg);
+		age_ms = argp_parse_long(key, arg, state);
+		if (age_ms > (LONG_MAX / 1e6) || age_ms < (LONG_MIN / 1e6)) {
+			fprintf(stderr, "invalid AGE_MS: %s\n", arg);
+			argp_usage(state);
+		}
+		env.min_age_ns = age_ms * 1e6;
 		break;
 	case 'c':
 		strncpy(env.command, arg, sizeof(env.command) - 1);
@@ -526,8 +578,11 @@ error_t argp_parse_arg(int key, char *arg, struct argp_state *state)
 	case 's':
 		env.sample_rate = argp_parse_long(key, arg, state);
 		break;
+	case 'S':
+		strncpy(env.symbols_prefix, arg, sizeof(env.symbols_prefix) - 1);
+		break;
 	case 'T':
-		env.top_stacks = atoi(arg);
+		env.top_stacks = argp_parse_long(key, arg, state);
 		break;
 	case 'z':
 		env.min_size = argp_parse_long(key, arg, state);
@@ -540,6 +595,25 @@ error_t argp_parse_arg(int key, char *arg, struct argp_state *state)
 		break;
 	case 'P':
 		env.percpu = true;
+		break;
+	case 'v':
+		env.verbose = true;
+		break;
+	case OPT_PERF_MAX_STACK_DEPTH:
+		errno = 0;
+		env.perf_max_stack_depth = strtol(arg, NULL, 10);
+		if (errno) {
+			fprintf(stderr, "invalid perf max stack depth: %s\n", arg);
+			argp_usage(state);
+		}
+		break;
+	case OPT_STACK_STORAGE_SIZE:
+		errno = 0;
+		env.stack_map_max_entries = strtol(arg, NULL, 10);
+		if (errno) {
+			fprintf(stderr, "invalid stack storage size: %s\n", arg);
+			argp_usage(state);
+		}
 		break;
 	case ARGP_KEY_ARG:
 		pos_args++;
@@ -671,55 +745,57 @@ pid_t fork_sync_exec(const char *command, int fd)
 	return pid;
 }
 
-#if USE_BLAZESYM
-void print_stack_frame_by_blazesym(size_t frame, uint64_t addr, const blazesym_csym *sym)
+#ifdef USE_BLAZESYM
+void print_stack_frame_by_blazesym(size_t frame, uint64_t addr, const struct blaze_sym *sym)
 {
-	if (!sym)
+	if (!sym || !sym->name) {
 		printf("\t%zu [<%016lx>] <%s>\n", frame, addr, "null sym");
-	else if (sym->path && strlen(sym->path))
-		printf("\t%zu [<%016lx>] %s+0x%lx %s:%ld\n", frame, addr, sym->symbol, addr - sym->start_address, sym->path, sym->line_no);
+		return;
+	}
+
+	const char *loc = NULL;
+	if (sym->code_info.file && strlen(sym->code_info.file))
+		loc = sym->code_info.file;
+	else if (sym->module && strlen(sym->module))
+		loc = sym->module;
+
+	if (loc)
+		printf("\t%zu [<%016lx>] %s+0x%zx %s:%u\n", frame, addr, sym->name, sym->offset, loc, sym->code_info.line);
 	else
-		printf("\t%zu [<%016lx>] %s+0x%lx\n", frame, addr, sym->symbol, addr - sym->start_address);
+		printf("\t%zu [<%016lx>] %s+0x%zx\n", frame, addr, sym->name, sym->offset);
 }
 
 void print_stack_frames_by_blazesym()
 {
-	const blazesym_result *result = blazesym_symbolize(symbolizer, &src_cfg, 1, stack, env.perf_max_stack_depth);
+	const struct blaze_syms *syms;
 
-	for (size_t j = 0; j < result->size; ++j) {
+	if (is_kernel) {
+		syms = blaze_symbolize_kernel_abs_addrs(symbolizer, &src_kernel, stack, env.perf_max_stack_depth);
+	} else {
+		syms = blaze_symbolize_process_abs_addrs(symbolizer, &src_process, stack, env.perf_max_stack_depth);
+	}
+
+	if (!syms)
+		return;
+
+	for (size_t j = 0; j < syms->cnt && j < env.perf_max_stack_depth; ++j) {
 		const uint64_t addr = stack[j];
 
 		if (addr == 0)
 			break;
 
+		const struct blaze_sym *sym = &syms->syms[j];
+
 		// no symbol found
-		if (!result || j >= result->size || result->entries[j].size == 0) {
+		if (!sym->name) {
 			print_stack_frame_by_blazesym(j, addr, NULL);
-
 			continue;
 		}
 
-		// single symbol found
-		if (result->entries[j].size == 1) {
-			const blazesym_csym *sym = &result->entries[j].syms[0];
-			print_stack_frame_by_blazesym(j, addr, sym);
-
-			continue;
-		}
-
-		// multi symbol found
-		printf("\t%zu [<%016lx>] (%lu entries)\n", j, addr, result->entries[j].size);
-
-		for (size_t k = 0; k < result->entries[j].size; ++k) {
-			const blazesym_csym *sym = &result->entries[j].syms[k];
-			if (sym->path && strlen(sym->path))
-				printf("\t\t%s@0x%lx %s:%ld\n", sym->symbol, sym->start_address, sym->path, sym->line_no);
-			else
-				printf("\t\t%s@0x%lx\n", sym->symbol, sym->start_address);
-		}
+		print_stack_frame_by_blazesym(j, addr, sym);
 	}
 
-	blazesym_result_free(result);
+	blaze_syms_free(syms);
 }
 #else
 void print_stack_frames_by_ksyms()
@@ -752,14 +828,13 @@ void print_stack_frames_by_syms_cache()
 		if (addr == 0)
 			break;
 
-		char *dso_name;
-		uint64_t dso_offset;
-		const struct sym *sym = syms__map_addr_dso(syms, addr, &dso_name, &dso_offset);
-		if (sym) {
-			printf("\t%zu [<%016lx>] %s+0x%lx", i, addr, sym->name, sym->offset);
-			if (dso_name)
-				printf(" [%s]", dso_name);
-			printf("\n");
+		struct sym_info sinfo;
+		int ret = syms__map_addr_dso(syms, addr, &sinfo);
+		if (ret == 0) {
+			printf("\t%zu [<%016lx>]", i, addr);
+			if (sinfo.sym_name)
+				printf(" %s+0x%lx", sinfo.sym_name, sinfo.sym_offset);
+			printf(" [%s]\n", sinfo.dso_name);
 		} else {
 			printf("\t%zu [<%016lx>] <%s>\n", i, addr, "null sym");
 		}
@@ -819,6 +894,8 @@ int print_outstanding_allocs(int allocs_fd, int stack_traces_fd)
 	struct tm *tm = localtime(&t);
 
 	size_t nr_allocs = 0;
+	size_t nr_missing_stacks = 0;
+	size_t nr_collision_stacks = 0;
 
 	// for each struct alloc_info "alloc_info" in the bpf map "allocs"
 	for (uint64_t prev_key = 0, curr_key = 0;; prev_key = curr_key) {
@@ -851,6 +928,10 @@ int print_outstanding_allocs(int allocs_fd, int stack_traces_fd)
 
 		// filter invalid stacks
 		if (alloc_info.stack_id < 0) {
+			/* handle stack id errors */
+			nr_missing_stacks += STACK_ID_ERR(alloc_info.stack_id);
+			nr_collision_stacks += STACK_ID_COLLISION(alloc_info.stack_id);
+
 			continue;
 		}
 
@@ -935,6 +1016,13 @@ int print_outstanding_allocs(int allocs_fd, int stack_traces_fd)
 		}
 	}
 
+	if (nr_missing_stacks > 0) {
+		fprintf(stderr, "WARNING: %zu stack traces could not be displayed"
+			" due to memory shortage, including %zu caused by hash collisions."
+			" Consider increasing --stack-storage-size.\n",
+			nr_missing_stacks, nr_collision_stacks);
+	}
+
 	return 0;
 }
 
@@ -944,6 +1032,8 @@ int print_outstanding_combined_allocs(int combined_allocs_fd, int stack_traces_f
 	struct tm *tm = localtime(&t);
 
 	size_t nr_allocs = 0;
+	size_t nr_missing_stacks = 0;
+	size_t nr_collision_stacks = 0;
 
 	// for each stack_id "curr_key" and union combined_alloc_info "alloc"
 	// in bpf_map "combined_allocs"
@@ -977,6 +1067,16 @@ int print_outstanding_combined_allocs(int combined_allocs_fd, int stack_traces_f
 			.allocations = NULL
 		};
 
+		// filter invalid stacks
+		if (alloc.stack_id < 0) {
+			/* handle stack id errors */
+			if (STACK_ID_ERR(alloc.stack_id))
+				nr_missing_stacks += alloc.count;
+			if (STACK_ID_COLLISION(alloc.stack_id))
+				nr_collision_stacks += alloc.count;
+			continue;
+		}
+
 		memcpy(&allocs[nr_allocs], &alloc, sizeof(alloc));
 		nr_allocs++;
 	}
@@ -990,6 +1090,13 @@ int print_outstanding_combined_allocs(int combined_allocs_fd, int stack_traces_f
 			tm->tm_hour, tm->tm_min, tm->tm_sec, nr_allocs);
 
 	print_stack_frames(allocs, nr_allocs, stack_traces_fd);
+
+	if (nr_missing_stacks > 0) {
+		fprintf(stderr, "WARNING: %zu stack traces could not be displayed"
+			" due to memory shortage, including %zu caused by hash collisions."
+			" Consider increasing --stack-storage-size.\n",
+			nr_missing_stacks, nr_collision_stacks);
+	}
 
 	return 0;
 }
@@ -1037,8 +1144,20 @@ int attach_uprobes(struct memleak_bpf *skel)
 	ATTACH_UPROBE_CHECKED(skel, realloc, realloc_enter);
 	ATTACH_URETPROBE_CHECKED(skel, realloc, realloc_exit);
 
-	ATTACH_UPROBE_CHECKED(skel, mmap, mmap_enter);
-	ATTACH_URETPROBE_CHECKED(skel, mmap, mmap_exit);
+	/* third party allocator like jemallloc not support mmap, so remove the check. */
+	if (strlen(env.symbols_prefix)) {
+		ATTACH_UPROBE(skel, mmap, mmap_enter);
+		ATTACH_URETPROBE(skel, mmap, mmap_exit);
+
+		ATTACH_UPROBE(skel, mremap, mmap_enter);
+		ATTACH_URETPROBE(skel, mremap, mmap_exit);
+	} else {
+		ATTACH_UPROBE_CHECKED(skel, mmap, mmap_enter);
+		ATTACH_URETPROBE_CHECKED(skel, mmap, mmap_exit);
+
+		ATTACH_UPROBE_CHECKED(skel, mremap, mremap_enter);
+		ATTACH_URETPROBE_CHECKED(skel, mremap, mremap_exit);
+	}
 
 	ATTACH_UPROBE_CHECKED(skel, posix_memalign, posix_memalign_enter);
 	ATTACH_URETPROBE_CHECKED(skel, posix_memalign, posix_memalign_exit);
@@ -1047,7 +1166,10 @@ int attach_uprobes(struct memleak_bpf *skel)
 	ATTACH_URETPROBE_CHECKED(skel, memalign, memalign_exit);
 
 	ATTACH_UPROBE_CHECKED(skel, free, free_enter);
-	ATTACH_UPROBE_CHECKED(skel, munmap, munmap_enter);
+	if (strlen(env.symbols_prefix))
+		ATTACH_UPROBE(skel, munmap, munmap_enter);
+	else
+		ATTACH_UPROBE_CHECKED(skel, munmap, munmap_enter);
 
 	// the following probes are intentinally allowed to fail attachment
 
